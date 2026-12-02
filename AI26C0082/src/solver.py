@@ -27,6 +27,7 @@ class Workbook:
 
 
 def extract_code(text: str) -> str:
+    # Trích hàm solve từ phản hồi của mô hình.
     blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", text, flags=re.S)
     for b in reversed(blocks):
         if "def solve" in b:
@@ -37,11 +38,13 @@ def extract_code(text: str) -> str:
 
 
 def extract_answer(text: str) -> str:
+    # Lấy nội dung sau dòng ANSWER.
     m = re.findall(r"ANSWER:\s*(.+)", text)
     return m[-1].strip() if m else ""
 
 
 def is_valid(result) -> bool:
+    # Loại kết quả rỗng hoặc không hợp lệ.
     if result is None or result == "" or result == []:
         return False
     if isinstance(result, float) and math.isnan(result):
@@ -65,30 +68,37 @@ class Cluster:
 
     @property
     def n_code(self) -> int:
+        # Đếm lời giải bằng code trong nhóm.
         return sum(c.kind == "code" for c in self.members)
 
     @property
     def n_direct(self) -> int:
+        # Đếm lời giải đọc bảng trong nhóm.
         return sum(c.kind == "direct" for c in self.members)
 
     @property
     def weight(self) -> int:
+        # Trả về số lời giải cùng nhóm.
         return len(self.members)
 
     @property
     def answer(self) -> str:
+        # Ưu tiên đáp án từ code làm đại diện.
         return next((c.answer for c in self.members if c.kind == "code"), self.members[0].answer)
 
     @property
     def code(self) -> str:
+        # Lấy code của một lời giải trong nhóm.
         return next((c.code for c in self.members if c.code), "")
 
     @property
     def reasoning(self) -> str:
+        # Lấy lập luận của một lời giải trong nhóm.
         return next((c.reasoning for c in self.members if c.reasoning), "")
 
 
 def vote(cands: list[Cand]) -> list[Cluster]:
+    # Gom các đáp án tương đồng và xếp theo số phiếu.
     clusters: list[Cluster] = []
     for c in cands:
         cl = next((cl for cl in clusters if same_answer(c.answer, cl.answer) or near_miss(cl.answer, c.answer)), None)
@@ -100,6 +110,7 @@ def vote(cands: list[Cand]) -> list[Cluster]:
 
 
 def find_file(xlsx_dir: Path, file_name: str) -> Path:
+    # Tìm file Excel theo đường dẫn hoặc tên file.
     p = xlsx_dir / file_name
     if p.exists():
         return p
@@ -112,6 +123,7 @@ def find_file(xlsx_dir: Path, file_name: str) -> Path:
 
 class Solver:
     def __init__(self, llm: LLM, xlsx_dir: Path, start: float):
+        # Khởi tạo bộ giải và bộ nhớ cache workbook.
         self.llm = llm
         self.xlsx_dir = xlsx_dir
         self.start = start
@@ -119,6 +131,7 @@ class Solver:
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def load(self, file_name: str) -> Workbook:
+        # Tải workbook một lần, đồng bộ các yêu cầu cùng file.
         lock = self._locks.setdefault(file_name, asyncio.Lock())
         async with lock:
             if file_name not in self._cache:
@@ -126,6 +139,7 @@ class Solver:
         return self._cache[file_name]
 
     def _load_sync(self, file_name: str) -> Workbook:
+        # Đọc, phân tích và chuẩn bị dữ liệu workbook.
         path = find_file(self.xlsx_dir, file_name)
         tables = parse_workbook(path)
         key = hashlib.md5(str(path.resolve()).encode()).hexdigest()[:12]
@@ -135,6 +149,7 @@ class Solver:
                         frames=describe_frames(tables), labels=labels, sheets={t.id: t.sheet for t in tables})
 
     async def code_path(self, wb: Workbook, question: str, usage: Usage, temperature: float = 0.0):
+        # Yêu cầu mô hình viết và chạy code để giải câu hỏi.
         messages = [{"role": "system", "content": prompts.CODE_SYSTEM},
                     {"role": "user", "content": prompts.CODE_USER.format(
                         tables=wb.rendered, frames=wb.frames, question=question)}]
@@ -156,6 +171,7 @@ class Solver:
         return code, None
 
     async def direct_path(self, wb: Workbook, question: str, usage: Usage, temperature: float = 0.0):
+        # Yêu cầu mô hình trả lời bằng cách đọc bảng trực tiếp.
         reply = await self.llm.chat(
             [{"role": "system", "content": prompts.DIRECT_SYSTEM},
              {"role": "user", "content": prompts.DIRECT_USER.format(tables=wb.rendered, question=question)}],
@@ -163,6 +179,7 @@ class Solver:
         return reply, extract_answer(reply)
 
     async def judge(self, wb, question, clusters: list[Cluster], usage) -> str:
+        # Nhờ mô hình phân xử khi các nhóm đáp án bất đồng.
         blocks = []
         for i, cl in enumerate(clusters[:4], 1):
             lines = [f"Candidate {i}: {cl.answer}",
@@ -180,6 +197,7 @@ class Solver:
         return extract_answer(reply)
 
     async def solve(self, qid: str, file_name: str, question: str) -> dict:
+        # Giải một câu hỏi, tổng hợp đáp án và ghi thông tin xử lý.
         t0, usage = time.time(), Usage()
         log = {"id": qid, "file": file_name, "query": question}
         try:
